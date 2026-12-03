@@ -1,6 +1,6 @@
 {
   "package_name": "D",
-  "repository_url": "test_graph.txt",
+  "repository_url": "https://repo.maven.apache.org/maven2",
   "test_mode": true,
   "package_version": "1.0.0",
   "output_file": "graph.png",

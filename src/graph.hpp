@@ -6,10 +6,18 @@
 #include <unordered_map>
 #include <unordered_set>
 
-using DependencyGraph = std::unordered_map<std::string, std::vector<std::string>>;
+using DependencyGraph =
+    std::unordered_map<std::string, std::vector<std::string>>;
 
-DependencyGraph loadTestRepositoryGraph(const std::string& filePath, const std::string& filterSubstring);
-DependencyGraph buildReverseGraph(const DependencyGraph& forwardGraph);
+DependencyGraph loadTestRepositoryGraph(
+    const std::string& source,
+    const std::string& filterSubstring
+);
+
+DependencyGraph buildReverseGraph(
+    const DependencyGraph& forwardGraph
+);
+
 void findReverseDependenciesDfs(
     const std::string& currentPackage,
     const DependencyGraph& reverseGraph,
@@ -25,6 +33,9 @@ void printAsciiTree(
     int depth = 0
 );
 
-void saveD2Diagram(const DependencyGraph& graph, const std::string& outputPath);
+void saveD2Diagram(
+    const DependencyGraph& graph,
+    const std::string& outputPath
+);
 
 #endif

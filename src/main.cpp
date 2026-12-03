@@ -12,17 +12,18 @@ int main(int argc, char* argv[]) {
     }
     try {
         Config config = loadConfig(argv[1]);
-        
+
         std::cout << "--- Config loaded successfully ---\n";
         printConfig(config);
-        
-        std::cout << "\n--- Этап 2: Прямые зависимости пакета " << config.packageName 
+
+        std::cout << "\n--- Этап 2: Прямые зависимости пакета "
+                  << config.packageName
                   << " (version: " << config.packageVersion << ") ---\n";
-                  
+
         auto dependencies = getDirectDependencies(
-            config.repositoryUrl, 
-            config.packageName, 
-            config.packageVersion, 
+            config.repositoryUrl,
+            config.packageName,
+            config.packageVersion,
             config.testMode
         );
 
@@ -30,23 +31,32 @@ int main(int argc, char* argv[]) {
             std::cout << "Прямые зависимости не найдены или список пуст.\n";
         } else {
             for (const auto& dep : dependencies) {
-                std::cout << " - Group: " << dep.groupId 
-                          << ", Artifact: " << dep.artifactId 
+                std::cout << " - Group: " << dep.groupId
+                          << ", Artifact: " << dep.artifactId
                           << ", Version: " << dep.version << "\n";
             }
         }
 
-        std::cout << "\n--- Этап 4: Обратные зависимости (Reverse Dependencies) ---\n";
+        std::cout << "\n--- Этап 4: Обратные зависимости ---\n";
         DependencyGraph forwardGraph;
         if (config.testMode) {
-            forwardGraph = loadTestRepositoryGraph(config.repositoryUrl, config.filterSubstring);
+            forwardGraph = loadTestRepositoryGraph(
+                config.repositoryUrl,
+                config.filterSubstring
+            );
             DependencyGraph reverseGraph = buildReverseGraph(forwardGraph);
 
             std::unordered_set<std::string> visited;
             std::unordered_set<std::string> visiting;
             std::vector<std::string> reverseDeps;
 
-            findReverseDependenciesDfs(config.packageName, reverseGraph, visited, visiting, reverseDeps);
+            findReverseDependenciesDfs(
+                config.packageName,
+                reverseGraph,
+                visited,
+                visiting,
+                reverseDeps
+            );
 
             if (reverseDeps.empty()) {
                 std::cout << "Обратные зависимости не найдены.\n";
@@ -56,23 +66,28 @@ int main(int argc, char* argv[]) {
                 }
             }
         } else {
-            std::cout << "Режим обратных зависимостей для боевого репозитория поддерживается в тестовом графе.\n";
+            std::cout << "Обратные зависимости доступны в тестовом режиме.\n";
         }
 
-        std::cout << "\n--- Этап 5: Визуализация (D2 & ASCII Tree) ---\n";
+        std::cout << "\n--- Этап 5: Визуализация ---\n";
         if (config.testMode && !forwardGraph.empty()) {
             saveD2Diagram(forwardGraph, config.outputFile);
-            std::cout << "Граф сохранен в файл: " << config.outputFile << " (D2 формат)\n";
+            std::cout << "Граф сохранен в файл: "
+                      << config.outputFile << "\n";
 
             if (config.asciiTree) {
-                std::cout << "ASCII-дерево зависимостей для пакета " << config.packageName << ":\n";
+                std::cout << "ASCII-дерево зависимостей для "
+                          << config.packageName << ":\n";
                 std::unordered_set<std::string> treeVisited;
-                printAsciiTree(config.packageName, forwardGraph, treeVisited);
+                std::string treeRoot =
+                    forwardGraph.count(config.packageName)
+                        ? config.packageName
+                        : forwardGraph.begin()->first;
+                printAsciiTree(treeRoot, forwardGraph, treeVisited);
             }
         } else {
-            std::cout << "Визуализация в тестовом режиме использует файл графа.\n";
+            std::cout << "Визуализация недоступна для пустого графа.\n";
         }
-
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << "\n";
         return 1;

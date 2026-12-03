@@ -1,100 +1,199 @@
 #include "maven.hpp"
 #include <fstream>
 #include <sstream>
-#include <iostream>
 #include <stdexcept>
-#include <filesystem>
 #include <cstdlib>
-#include <algorithm>
+#include <cstdio>
 
 namespace {
 
-std::string extractTagContent(const std::string& xml, const std::string& tag, size_t& pos) {
+std::string trimStr(const std::string& s) {
+    size_t start = s.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) {
+        return "";
+    }
+    size_t end = s.find_last_not_of(" \t\r\n");
+    return s.substr(start, end - start + 1);
+}
+
+bool isHttpUrl(const std::string& value) {
+    return value.rfind("http://", 0) == 0 ||
+           value.rfind("https://", 0) == 0;
+}
+
+std::string readXmlTag(const std::string& xml, const std::string& tag) {
     std::string openTag = "<" + tag + ">";
     std::string closeTag = "</" + tag + ">";
-    
-    size_t start = xml.find(openTag, pos);
-    if (start == std::string::npos) return "";
-    start += openTag.length();
-    
-    size_t end = xml.find(closeTag, start);
-    if (end == std::string::npos) return "";
-    
-    pos = end + closeTag.length();
-    return xml.substr(start, end - start);
-}
-
-std::vector<Dependency> parsePomContent(const std::string& content) {
-    std::vector<Dependency> dependencies;
-    size_t pos = 0;
-    
-    while (true) {
-        size_t depStart = content.find("<dependency>", pos);
-        if (depStart == std::string::npos) break;
-        
-        pos = depStart + 12;
-        size_t depEnd = content.find("</dependency>", pos);
-        if (depEnd == std::string::npos) break;
-        
-        std::string depBlock = content.substr(pos, depEnd - pos);
-        size_t innerPos = 0;
-        
-        std::string gId = extractTagContent(depBlock, "groupId", innerPos);
-        innerPos = 0;
-        std::string aId = extractTagContent(depBlock, "artifactId", innerPos);
-        innerPos = 0;
-        std::string ver = extractTagContent(depBlock, "version", innerPos);
-        
-        if (!aId.empty()) {
-            dependencies.push_back({gId, aId, ver});
-        }
-        pos = depEnd + 13;
+    size_t start = xml.find(openTag);
+    if (start == std::string::npos) {
+        return "";
     }
-    
-    return dependencies;
+    start += openTag.size();
+    size_t end = xml.find(closeTag, start);
+    if (end == std::string::npos) {
+        return "";
+    }
+    return trimStr(xml.substr(start, end - start));
 }
 
+std::vector<MavenDependency> parsePomXml(const std::string& xml) {
+    std::vector<MavenDependency> result;
+    std::string openDep = "<dependency>";
+    std::string closeDep = "</dependency>";
+    size_t pos = 0;
+
+    while ((pos = xml.find(openDep, pos)) != std::string::npos) {
+        size_t endPos = xml.find(closeDep, pos);
+        if (endPos == std::string::npos) {
+            break;
+        }
+        std::string block = xml.substr(pos, endPos - pos + closeDep.size());
+        MavenDependency dep;
+        dep.groupId = readXmlTag(block, "groupId");
+        dep.artifactId = readXmlTag(block, "artifactId");
+        dep.version = readXmlTag(block, "version");
+        if (!dep.groupId.empty() || !dep.artifactId.empty()) {
+            result.push_back(dep);
+        }
+        pos = endPos + closeDep.size();
+    }
+    return result;
 }
 
-std::vector<Dependency> getDirectDependencies(
+std::vector<MavenDependency> fetchFromRemoteUrl(
+    const std::string& url,
+    const std::string& packageName,
+    const std::string& packageVersion
+) {
+    std::vector<MavenDependency> deps;
+    std::string tempPath = "maven_remote_tmp.xml";
+    std::string cmd = "curl -sL \"" + url + "\" -o " + tempPath;
+    int rc = std::system(cmd.c_str());
+    if (rc != 0) {
+        std::remove(tempPath.c_str());
+        return deps;
+    }
+
+    std::ifstream in(tempPath);
+    if (!in.is_open()) {
+        std::remove(tempPath.c_str());
+        return deps;
+    }
+
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    in.close();
+    std::remove(tempPath.c_str());
+
+    std::string content = ss.str();
+    if (content.find("<dependency>") != std::string::npos) {
+        return parsePomXml(content);
+    }
+
+    std::string marker = "href=\"";
+    size_t pos = 0;
+    while ((pos = content.find(marker, pos)) != std::string::npos) {
+        pos += marker.size();
+        size_t endQuote = content.find('"', pos);
+        if (endQuote == std::string::npos) {
+            break;
+        }
+        std::string href = trimStr(content.substr(pos, endQuote - pos));
+        pos = endQuote + 1;
+
+        if (href.empty() || href == "../" || href[0] == '?' || href[0] == '/') {
+            continue;
+        }
+        if (href.back() == '/') {
+            href.pop_back();
+        }
+        if (!href.empty()) {
+            MavenDependency item;
+            item.groupId = packageName;
+            item.artifactId = href;
+            item.version = packageVersion;
+            deps.push_back(item);
+        }
+    }
+    return deps;
+}
+
+std::vector<MavenDependency> loadFromLocalFile(
+    const std::string& filePath,
+    const std::string& packageName,
+    const std::string& packageVersion
+) {
+    std::ifstream file(filePath);
+    if (!file.is_open()) {
+        throw std::runtime_error(
+            "Test repository file not found: " + filePath
+        );
+    }
+
+    std::ostringstream buf;
+    buf << file.rdbuf();
+    std::string body = buf.str();
+
+    if (body.find("<dependency>") != std::string::npos) {
+        return parsePomXml(body);
+    }
+
+    std::vector<MavenDependency> deps;
+    std::istringstream lines(body);
+    std::string line;
+    while (std::getline(lines, line)) {
+        line = trimStr(line);
+        if (line.empty()) {
+            continue;
+        }
+        size_t sep = line.find(':');
+        size_t len = 1;
+        if (sep == std::string::npos) {
+            sep = line.find("->");
+            len = 2;
+        }
+        if (sep == std::string::npos) {
+            continue;
+        }
+        std::string left = trimStr(line.substr(0, sep));
+        std::string right = trimStr(line.substr(sep + len));
+        if (left != packageName) {
+            continue;
+        }
+        std::istringstream tokens(right);
+        std::string child;
+        while (tokens >> child) {
+            MavenDependency dep;
+            dep.groupId = packageName;
+            dep.artifactId = child;
+            dep.version = packageVersion;
+            deps.push_back(dep);
+        }
+    }
+    return deps;
+}
+
+}  // namespace
+
+std::vector<MavenDependency> getDirectDependencies(
     const std::string& repositoryUrl,
     const std::string& packageName,
     const std::string& packageVersion,
     bool testMode
 ) {
-    std::string pomContent;
-
-    if (testMode) {
-        if (!std::filesystem::exists(repositoryUrl)) {
-            throw std::runtime_error("Test repository file not found: " + repositoryUrl);
-        }
-        std::ifstream file(repositoryUrl);
-        std::stringstream buffer;
-        buffer << file.rdbuf();
-        pomContent = buffer.str();
-    } else {
-        std::string baseUrl = repositoryUrl;
-        if (baseUrl.rfind("http://", 0) != 0 && baseUrl.rfind("https://", 0) != 0) {
-            baseUrl = "https://" + baseUrl;
-        }
-        if (baseUrl.back() != '/') {
-            baseUrl += "/";
-        }
-        
-        std::string fullUrl = baseUrl + "org/apache/httpcomponents/" + packageName + "/" + packageVersion + "/" + packageName + "-" + packageVersion + ".pom";
-        std::string tempPomName = "downloaded_pom.xml";
-        std::string command = "curl -s -L \"" + fullUrl + "\" -o " + tempPomName;
-        
-        int result = std::system(command.c_str());
-        if (result != 0 || !std::filesystem::exists(tempPomName)) {
-            throw std::runtime_error("Failed to download pom.xml from repository via curl.");
-        }
-
-        std::ifstream file(tempPomName);
-        std::stringstream buffer;
-        buffer << file.rdbuf();
-        pomContent = buffer.str();
+    if (isHttpUrl(repositoryUrl)) {
+        return fetchFromRemoteUrl(
+            repositoryUrl,
+            packageName,
+            packageVersion
+        );
     }
-
-    return parsePomContent(pomContent);
+    if (testMode) {
+        return loadFromLocalFile(
+            repositoryUrl,
+            packageName,
+            packageVersion
+        );
+    }
+    return {};
 }
